@@ -35,11 +35,26 @@ anydeck library, LovyanGFX, esptool - PlatformIO fetches itself on the first
 build. Before every build the scripts fetch the anydeck library's newest
 commit, and the build's `manifest.json` says which one went in.
 
+The anydeck library is a private repository, fetched over SSH: an SSH key at
+GitHub that reaches crljnlabs is all a build needs.
+
+On Linux the serial port (for flashing) and the hidraw node (for anydeck)
+belong to root. A udev rule hands both to whoever sits at the screen, at once
+and again after every replug:
+
+```bash
+sudo tee /etc/udev/rules.d/71-anydeck-keypad.rules <<'RULES'
+SUBSYSTEM=="tty", ATTRS{idVendor}=="303a", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="303a", TAG+="uaccess"
+RULES
+sudo udevadm control --reload && sudo udevadm trigger && sudo udevadm settle
+```
+
 Working on the library at the same time: clone it next to this repository and
 link it instead, so every change there is in the next build here.
 
 ```bash
-git clone https://github.com/crljnlabs/anydeck-library.git ../anydeck-library
+git clone git@github.com:crljnlabs/anydeck-library.git ../anydeck-library
 ```
 
 ```ini

@@ -169,10 +169,18 @@ def pio_executable() -> str:
     Its private Python has what the bundled tools need - esptool wants
     intelhex. A copy installed with pip elsewhere can be older and miss it,
     and on PATH it used to win: the build then failed at bootloader.bin.
+
+    Not that private copy, though, when its version carries a suffix. On a
+    machine that had PlatformIO only from pip or uv, pioarduino's platform
+    makes ~/.platformio/penv itself and puts its own core in it, 6.2.0.post1.
+    PlatformIO reads that as a pre-release, older than 6.2.0, and refuses the
+    very platform that installed it ("IncompatiblePlatform ... depends on
+    PlatformIO Core >=6.2.0"), removing it again on every run.
     """
     scripts = "Scripts" if os.name == "nt" else "bin"
-    own = Path.home() / ".platformio" / "penv" / scripts / ("pio.exe" if os.name == "nt" else "pio")
-    if own.exists():
+    penv = Path.home() / ".platformio" / "penv" / scripts
+    own = penv / ("pio.exe" if os.name == "nt" else "pio")
+    if own.exists() and _plain_release(penv / ("python.exe" if os.name == "nt" else "python")):
         return str(own)
     for candidate in ("pio", "platformio"):
         found = shutil.which(candidate)
@@ -181,8 +189,22 @@ def pio_executable() -> str:
     local = Path.home() / ".local" / "bin" / "pio"
     if local.exists():
         return str(local)
+    if own.exists():
+        return str(own)
     fail("PlatformIO Core not found. Install it: pip install platformio")
     raise AssertionError("unreachable")
+
+
+def _plain_release(python: Path) -> bool:
+    """Whether the PlatformIO next to this Python is a plain x.y.z release."""
+    try:
+        result = subprocess.run(
+            [str(python), "-c", "import platformio; print(platformio.__version__)"],
+            capture_output=True, text=True, timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0 and re.fullmatch(r"\d+\.\d+\.\d+", result.stdout.strip()) is not None
 
 
 def default_environment() -> str:
@@ -330,6 +352,23 @@ def _esptool_write(port: str, image: Path, offset: int, baud: int, before: str =
     run(command)
 
 
+def _esptool_write_in_download_mode(port: str, image: Path, offset: int, baud: int) -> None:
+    """Flash a chip that is already in download mode.
+
+    Without a reset first, so it is not reset out of the state we need. A
+    chip that has sat in the ROM's download mode for a while - after an
+    attempt that failed, say - can stop taking data, though: esptool then
+    ends with "Write timeout" while still connecting (seen on Linux). A reset
+    of the USB-Serial-JTAG peripheral brings it back, and the ROM stays in
+    download mode through it.
+    """
+    try:
+        _esptool_write(port, image, offset, baud, before="no_reset")
+    except subprocess.CalledProcessError:
+        info("The board did not answer - resetting its USB and trying once more")
+        _esptool_write(port, image, offset, baud, before="usb_reset")
+
+
 # Opening the app's CDC port at 1200 baud is the standard way to put a
 # native-USB ESP32 into download mode without touching a button: Arduino's
 # USBCDC::_onLineCoding() reacts to that baud rate with
@@ -428,7 +467,7 @@ def flash_image(port: str, image: Path, offset: int = 0x0, baud: int = DEFAULT_U
     # Already in download mode: flash it straight away and do not reset it out
     # of the state we need.
     if port in ports and looks_like_bootloader(ports[port]):
-        _esptool_write(port, image, offset, baud, before="no_reset")
+        _esptool_write_in_download_mode(port, image, offset, baud)
         return
 
     if not (port in ports and looks_like_espressif(ports[port])):
@@ -448,7 +487,7 @@ def flash_image(port: str, image: Path, offset: int = 0x0, baud: int = DEFAULT_U
 
     info(f"Board is in download mode on {boot_port}")
     try:
-        _esptool_write(boot_port, image, offset, baud, before="no_reset")
+        _esptool_write_in_download_mode(boot_port, image, offset, baud)
         return
     except subprocess.CalledProcessError:
         fail(
@@ -464,8 +503,12 @@ ESPRESSIF_VID = "303A"
 
 def list_serial_ports() -> list[dict]:
     """List connected serial devices as {port, description, hwid} dicts."""
-    ports = _ports_via_pyserial() or _ports_via_platformio() or _ports_via_glob()
-    return ports
+    ports = _ports_via_pyserial() or _ports_via_platformio()
+    # Linux names every serial port the chipset could have (/dev/ttyS0-31),
+    # whether anything is behind it or not; their hwid is "n/a". Only ports
+    # with a device behind them are worth offering.
+    real = [port for port in ports if port.get("hwid", "") not in ("", "n/a")]
+    return real or _ports_via_glob()
 
 
 def _ports_via_pyserial() -> list[dict]:
