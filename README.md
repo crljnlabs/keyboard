@@ -30,7 +30,9 @@ everything between them and the PC. PlatformIO fetches it from GitHub.
 
 ## Building and flashing
 
-Needs Python 3 and PlatformIO (`pio`). Everything else - the toolchain, the
+Needs Python 3 and PlatformIO (`pio`). Without PlatformIO, or with one on a
+Python the ESP32 platform refuses, the scripts offer to set it up in
+`~/.platformio/penv` with a fitting Python. Everything else - the toolchain, the
 anydeck library, LovyanGFX, esptool - PlatformIO fetches itself on the first
 build. Before every build the scripts fetch the anydeck library's newest
 commit, and the build's `manifest.json` says which one went in.

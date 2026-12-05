@@ -6,6 +6,7 @@ Everything in here is tooling only - no firmware logic.
 from __future__ import annotations
 
 import configparser
+import functools
 import json
 import os
 import re
@@ -163,6 +164,268 @@ def describe_build(build_id: str) -> str:
 # --- PlatformIO -------------------------------------------------------------
 
 
+# PlatformIO's home and its own virtual environment - the place its official
+# installer uses, so an install made here and one made by the installer are
+# the same.
+PIO_HOME = Path(os.environ.get("PLATFORMIO_CORE_DIR") or Path.home() / ".platformio")
+PIO_PENV = PIO_HOME / "penv"
+
+# The Python versions the ESP32 platform (pioarduino espressif32) accepts, as
+# [lowest, first refused). It refuses anything else at build time with
+# "Python version must be ...", so the environment has to be built with one of
+# these - not necessarily the Python running this script. The real range is
+# read from the installed platform; this is only used before it is installed.
+FALLBACK_PYTHON_RANGE = ((3, 10), (3, 15))
+
+# The platform also needs lzma to unpack toolchains, and venv needs ensurepip
+# to give the new environment a pip. Some Pythons (Debian's, self-built ones)
+# lack one of them.
+_PROBE = (
+    "import sys\n"
+    "missing = []\n"
+    "for name in ('lzma', 'venv', 'ensurepip'):\n"
+    "    try:\n"
+    "        __import__(name)\n"
+    "    except Exception:\n"
+    "        missing.append(name)\n"
+    "print(sys.version_info[0], sys.version_info[1], ','.join(missing) or '-')\n"
+)
+
+
+def _penv_bin(name: str) -> Path:
+    scripts = "Scripts" if os.name == "nt" else "bin"
+    return PIO_PENV / scripts / (f"{name}.exe" if os.name == "nt" else name)
+
+
+@functools.lru_cache(maxsize=None)
+def supported_python_range() -> tuple[tuple[int, int], tuple[int, int]]:
+    """[lowest, first refused) Python version, read from the ESP32 platform."""
+    pattern = re.compile(r"\((\d+),\s*(\d+)\)\s*<=\s*pyver\s*<\s*\((\d+),\s*(\d+)\)")
+    for platform_py in sorted((PIO_HOME / "platforms").glob("espressif32*/platform.py")):
+        try:
+            match = pattern.search(platform_py.read_text())
+        except OSError:
+            continue
+        if match:
+            low, high = match.groups()[:2], match.groups()[2:]
+            return (int(low[0]), int(low[1])), (int(high[0]), int(high[1]))
+    return FALLBACK_PYTHON_RANGE
+
+
+def _supported_minors() -> list[tuple[int, int]]:
+    """Every accepted 3.x version, newest first."""
+    (low_major, low_minor), (high_major, high_minor) = supported_python_range()
+    last = high_minor - 1 if high_major == low_major else 99
+    return [(low_major, minor) for minor in range(last, low_minor - 1, -1)]
+
+
+def _newest_supported() -> str:
+    major, minor = _supported_minors()[0]
+    return f"{major}.{minor}"
+
+
+def _range_text() -> str:
+    versions = _supported_minors()
+    return f"{versions[-1][0]}.{versions[-1][1]}-{versions[0][0]}.{versions[0][1]}"
+
+
+def _is_supported(version: tuple[int, int] | None) -> bool:
+    low, high = supported_python_range()
+    return version is not None and low <= version < high
+
+
+def _probe_python(executable: str) -> tuple[tuple[int, int], list[str]] | None:
+    """(version, missing modules) of an interpreter, or None if it does not run."""
+    try:
+        output = subprocess.run(
+            [executable, "-c", _PROBE],
+            capture_output=True, text=True, timeout=20, check=True,
+        ).stdout.split()
+        missing = [] if output[2] == "-" else output[2].split(",")
+        return (int(output[0]), int(output[1])), missing
+    except (subprocess.SubprocessError, OSError, ValueError, IndexError):
+        return None
+
+
+def _penv_python_version() -> tuple[int, int] | None:
+    """The Python version PlatformIO's environment was built with."""
+    try:
+        text = (PIO_PENV / "pyvenv.cfg").read_text()
+    except OSError:
+        return None
+    match = re.search(r"^version(?:_info)?\s*=\s*(\d+)\.(\d+)", text, re.MULTILINE)
+    return (int(match.group(1)), int(match.group(2))) if match else None
+
+
+def _script_python(script: str) -> str | None:
+    """The interpreter a console script such as `pio` runs with (its shebang)."""
+    try:
+        with open(script, "rb") as handle:
+            first = handle.readline().decode(errors="replace").strip()
+    except OSError:
+        return None
+    if not first.startswith("#!"):
+        return None
+    parts = first[2:].split()
+    if not parts:
+        return None
+    if Path(parts[0]).name == "env" and len(parts) > 1:
+        return shutil.which(parts[1])
+    return parts[0]
+
+
+def _python_candidates() -> list[str]:
+    candidates = [sys.executable]
+    for major, minor in _supported_minors():
+        name = f"python{major}.{minor}"
+        candidates.append(shutil.which(name))
+        candidates += [f"{prefix}/bin/{name}" for prefix in ("/opt/homebrew", "/usr/local", "/usr")]
+        candidates += [str(path) for path in sorted(
+            (Path.home() / ".pyenv" / "versions").glob(f"{major}.{minor}*/bin/python3"))]
+    candidates.append(shutil.which("python3"))
+    candidates.append(shutil.which("python"))
+    uv = shutil.which("uv")
+    if uv:
+        for major, minor in _supported_minors():
+            try:
+                found = subprocess.run([uv, "python", "find", "--no-python-downloads", f"{major}.{minor}"],
+                                       capture_output=True, text=True, timeout=20)
+            except (subprocess.SubprocessError, OSError):
+                break
+            if found.returncode == 0 and found.stdout.strip():
+                candidates.append(found.stdout.strip())
+    unique = []
+    for candidate in candidates:
+        if candidate and candidate not in unique and Path(candidate).exists():
+            unique.append(candidate)
+    return unique
+
+
+def _find_python() -> tuple[str | None, list[str]]:
+    """A usable Python for the environment, newest first, plus notes on near misses.
+
+    A near miss is a Python of the right version that lacks a module the
+    environment needs - worth telling the user about, since fixing it is
+    often one package away.
+    """
+    best: tuple[tuple[int, int], str] | None = None
+    near_misses = []
+    for candidate in _python_candidates():
+        probe = _probe_python(candidate)
+        if probe is None:
+            continue
+        version, missing = probe
+        if not _is_supported(version):
+            continue
+        if missing:
+            near_misses.append(f"{candidate} is Python {version[0]}.{version[1]} "
+                               f"but lacks: {', '.join(missing)}")
+            continue
+        if best is None or version > best[0]:
+            best = (version, candidate)
+    return (best[1] if best else None), near_misses
+
+
+def _fix_commands(near_misses: list[str]) -> str:
+    """What to type when no usable Python exists - concrete, for this OS."""
+    version = _newest_supported()
+    lines = [f"PlatformIO needs Python {_range_text()} (with venv and lzma), "
+             f"and none is installed. Fix it with one of these, then run this again:"]
+    if sys.platform == "darwin":
+        if shutil.which("brew"):
+            lines.append(f"    brew install python@{version}")
+        else:
+            lines.append("    curl -LsSf https://astral.sh/uv/install.sh | sh")
+            lines.append(f"    ~/.local/bin/uv python install {version}")
+    elif os.name == "nt":
+        lines.append(f"    winget install Python.Python.{version}")
+    else:
+        if shutil.which("apt-get"):
+            lines.append(f"    sudo apt install python3 python3-venv")
+        lines.append("    curl -LsSf https://astral.sh/uv/install.sh | sh")
+        lines.append(f"    ~/.local/bin/uv python install {version}")
+    lines.append(f"    or download Python {version} from https://www.python.org/downloads/")
+    for note in near_misses:
+        lines.append(f"Note: {note}.")
+    return "\n".join(lines)
+
+
+def _provide_python() -> str:
+    """Find a usable Python, or offer to install one. Exits with steps if neither works."""
+    python, near_misses = _find_python()
+    if python:
+        return python
+    version = _newest_supported()
+    interactive = sys.stdin.isatty()
+    uv = shutil.which("uv")
+    brew = shutil.which("brew") if sys.platform == "darwin" else None
+    if interactive and uv:
+        print(f"No Python {_range_text()} found, but uv is installed.")
+        if confirm(f"Let uv install Python {version} (in its own folder, system untouched)?",
+                   default=True):
+            try:
+                run([uv, "python", "install", version])
+            except (subprocess.CalledProcessError, OSError) as error:
+                print(f"warning: that did not work ({error})", file=sys.stderr)
+            python, near_misses = _find_python()
+            if python:
+                return python
+    if interactive and brew:
+        print(f"No Python {_range_text()} found.")
+        if confirm(f"Install Python {version} with Homebrew (brew install python@{version})?",
+                   default=True):
+            try:
+                run([brew, "install", f"python@{version}"])
+            except (subprocess.CalledProcessError, OSError) as error:
+                print(f"warning: that did not work ({error})", file=sys.stderr)
+            python, near_misses = _find_python()
+            if python:
+                return python
+    fail(_fix_commands(near_misses))
+    raise AssertionError("unreachable")
+
+
+def _manual_steps() -> str:
+    python, near_misses = _find_python()
+    if not python:
+        return "\n" + _fix_commands(near_misses)
+    return (f"Do it by hand with:\n"
+            f"    {python} -m venv --clear {PIO_PENV}\n"
+            f"    {_penv_bin('python')} -m pip install --upgrade pip platformio")
+
+
+def _create_penv() -> str:
+    """(Re)build PlatformIO's environment with a usable Python and install it."""
+    python = _provide_python()
+    probe = _probe_python(python)
+    if probe:
+        info(f"Using Python {probe[0][0]}.{probe[0][1]}: {python}")
+    try:
+        run([python, "-m", "venv", "--clear", str(PIO_PENV)])
+        run([str(_penv_bin("python")), "-m", "pip", "install", "--upgrade", "pip", "platformio"])
+    except (subprocess.CalledProcessError, OSError) as error:
+        fail(f"Installing PlatformIO failed ({error}). {_manual_steps()}")
+    pio = _penv_bin("pio")
+    if not pio.exists():
+        fail(f"PlatformIO was installed, but {pio} is missing. {_manual_steps()}")
+    info(f"PlatformIO Core installed: {pio}")
+    return str(pio)
+
+
+def _offer_penv(problem: str, question: str) -> bool:
+    """Tell the user what is wrong; True if they want the environment (re)built."""
+    if not sys.stdin.isatty():
+        print(f"error: {problem}", file=sys.stderr)
+        print(_manual_steps(), file=sys.stderr)
+        sys.exit(1)
+    print(problem)
+    if confirm(question, default=True):
+        return True
+    fail(f"{problem} {_manual_steps()}")
+    return False
+
+
+@functools.lru_cache(maxsize=None)
 def pio_executable() -> str:
     """PlatformIO's own installation first, then whatever is on PATH.
 
@@ -176,23 +439,52 @@ def pio_executable() -> str:
     PlatformIO reads that as a pre-release, older than 6.2.0, and refuses the
     very platform that installed it ("IncompatiblePlatform ... depends on
     PlatformIO Core >=6.2.0"), removing it again on every run.
+
+    Whichever is used must also run on a Python the ESP32 platform accepts.
+    If none fits, or nothing is found, this offers to (re)build PlatformIO's
+    own environment with a fitting Python - finding one, or installing one
+    through uv or Homebrew - with a plain release from pip, and otherwise
+    prints the commands to do it.
     """
-    scripts = "Scripts" if os.name == "nt" else "bin"
-    penv = Path.home() / ".platformio" / "penv" / scripts
-    own = penv / ("pio.exe" if os.name == "nt" else "pio")
-    if own.exists() and _plain_release(penv / ("python.exe" if os.name == "nt" else "python")):
-        return str(own)
+    own = _penv_bin("pio")
+    if own.exists():
+        version = _penv_python_version()
+        if version is not None and not _is_supported(version):
+            _offer_penv(f"PlatformIO's environment ({PIO_PENV}) uses Python "
+                        f"{version[0]}.{version[1]}, but the ESP32 platform needs {_range_text()}.",
+                        "Rebuild it with a supported Python?")
+            return _create_penv()
+        if _plain_release(_penv_bin("python")):
+            return str(own)
+
+    found = None
     for candidate in ("pio", "platformio"):
         found = shutil.which(candidate)
         if found:
+            break
+    if not found:
+        local = Path.home() / ".local" / "bin" / "pio"
+        found = str(local) if local.exists() else None
+    if found:
+        interpreter = _script_python(found)
+        probe = _probe_python(interpreter) if interpreter else None
+        if probe is None or _is_supported(probe[0]):
             return found
-    local = Path.home() / ".local" / "bin" / "pio"
-    if local.exists():
-        return str(local)
+        if own.exists():
+            return str(own)
+        version = probe[0]
+        _offer_penv(f"{found} runs on Python {version[0]}.{version[1]}, "
+                    f"but the ESP32 platform needs {_range_text()}.",
+                    f"Install PlatformIO into its own environment at {PIO_PENV} instead?")
+        return _create_penv()
+
     if own.exists():
+        # Only the suffixed core is left. It refused the platform on Arch, but
+        # on macOS it builds - so it is used rather than replaced unasked.
         return str(own)
-    fail("PlatformIO Core not found. Install it: pip install platformio")
-    raise AssertionError("unreachable")
+    _offer_penv("PlatformIO Core is not installed.",
+                f"Install it now into a virtual environment at {PIO_PENV}?")
+    return _create_penv()
 
 
 def _plain_release(python: Path) -> bool:
@@ -240,6 +532,45 @@ def anydeck_library_spec(environment: str) -> str | None:
     return None
 
 
+# --- access to the private library -----------------------------------------
+# The library is a private GitHub repository fetched over SSH (platformio.ini).
+# Without a key that reaches it, or with one that wants a passphrase or a new
+# host key confirmed, git would ask on the terminal and the build would hang
+# there - so it is tried first, with prompts off.
+
+
+def _git_ssh_url(spec: str) -> str | None:
+    """The SSH URL a lib_deps entry clones from, without #ref."""
+    url = spec.split("#", 1)[0].strip()
+    if url.startswith("git+"):
+        url = url[len("git+"):]
+    return url if url.startswith(("ssh://", "git@")) else None
+
+
+def git_can_reach(spec: str) -> bool:
+    """Whether git reaches `spec` without asking anything; True if not SSH."""
+    url = _git_ssh_url(spec)
+    if url is None:
+        return True
+    if not shutil.which("git"):
+        fail("git is not installed, and PlatformIO needs it to fetch the anydeck library. "
+             "Install it (macOS: xcode-select --install) and run this again.")
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    env.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=10")
+    try:
+        reached = subprocess.run(["git", "ls-remote", url, "HEAD"],
+                                 env=env, capture_output=True, timeout=60).returncode == 0
+    except (subprocess.SubprocessError, OSError):
+        reached = False
+    if not reached:
+        print(f"warning: cannot reach {url} over SSH.\n"
+              f"It is a private repository: an SSH key at GitHub with access to crljnlabs is needed,\n"
+              f"and it must work without a prompt. Check with:\n"
+              f"    ssh -T git@github.com     # must answer \"Hi <name>!\"\n"
+              f"Add a key at https://github.com/settings/keys - or you are offline.", file=sys.stderr)
+    return reached
+
+
 def update_anydeck_library(environment: str) -> None:
     """Fetches the anydeck library's newest commit, if it comes from git.
 
@@ -252,6 +583,11 @@ def update_anydeck_library(environment: str) -> None:
         return
     if spec.startswith(("symlink://", "file://")):
         info(f"anydeck library: linked, {spec}")
+        return
+    if not git_can_reach(spec):
+        if not anydeck_library_version(environment):
+            fail("the anydeck library is not installed yet and cannot be fetched - see above")
+        info("anydeck library: not reachable - building with the one installed")
         return
     if "#" in spec:
         info(f"anydeck library: pinned, {spec}")
