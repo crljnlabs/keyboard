@@ -22,7 +22,10 @@ from pathlib import Path
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 PLATFORMIO_INI = PROJECT_DIR / "platformio.ini"
 BUILD_DIR = PROJECT_DIR / "build"       # git-ignored scratch output
-RELEASE_DIR = PROJECT_DIR / "release"   # tracked in git
+VERSION_FILE = PROJECT_DIR / "VERSION"  # the version the next release gets
+VERSION_HEADER = PROJECT_DIR / "include" / "version.h"  # git-ignored, written per build
+LICENSES_DIR = PROJECT_DIR / "licenses"
+REPOSITORY = "crljnlabs/keyboard"
 
 CHIP = "esp32s3"
 
@@ -38,11 +41,16 @@ FLASH_LAYOUT = (
 MERGED_IMAGE = "firmware-merged.bin"
 MANIFEST_NAME = "manifest.json"
 
-VERSION_RE = re.compile(r"^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$")
+VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
 
-# Builds are named by the moment they were produced. A version number is not
-# available at build time - it is chosen when a build is deployed - and a
-# timestamp both sorts chronologically as plain text and never collides.
+# What the firmware says about itself, as the anydeck library's
+# ANYDECK_FIRMWARE writes it into the image (src/main.cpp).
+IDENTITY_RE = re.compile(
+    rb"ANYDECK-FIRMWARE\{device=([^;}]*);board=([^;}]*);revision=([^;}]*);version=([^;}]*)\}")
+
+# Builds are named by the moment they were produced: many builds have the same
+# version, and a timestamp both sorts chronologically as plain text and never
+# collides.
 BUILD_ID_RE = re.compile(r"^\d{8}-\d{6}$")
 
 # Remembers the port that last worked, so flashing does not ask every time.
@@ -97,40 +105,36 @@ def run(command: list[str], **kwargs) -> subprocess.CompletedProcess:
 # --- versions ---------------------------------------------------------------
 
 
-def is_valid_version(version: str) -> bool:
-    return bool(VERSION_RE.match(version))
+def next_release() -> str:
+    """The version in the file VERSION: what the next release is called."""
+    version = VERSION_FILE.read_text().strip() if VERSION_FILE.exists() else ""
+    if not VERSION_RE.match(version):
+        fail(f"{VERSION_FILE.name} has to hold a version like 1.2.0, not {version!r}")
+    return version
 
 
-
-def version_sort_key(version: str) -> tuple:
-    match = VERSION_RE.match(version)
-    if not match:
-        # Unknown naming: sort before every valid version.
-        return (-1, -1, -1, 0, version)
-    numbers = [int(part) for part in version[1:].split("-", 1)[0].split(".")]
-    suffix = version.split("-", 1)[1] if "-" in version else ""
-    # A pre-release (with suffix) sorts before the final release.
-    return (numbers[0], numbers[1], numbers[2], 0 if suffix else 1, suffix)
+def write_version(version: str) -> None:
+    """Hand the version to the firmware. Left alone when it is the same, so
+    that PlatformIO has nothing to compile again."""
+    text = f'// Written by scripts/build.py. Not tracked.\n#pragma once\n#define KEYPAD_VERSION "{version}"\n'
+    if not VERSION_HEADER.exists() or VERSION_HEADER.read_text() != text:
+        VERSION_HEADER.write_text(text)
 
 
-def next_version(previous: str | None) -> str:
-    """The version to suggest after `previous`: one minor step up.
-
-    A minor bump rather than a patch bump because that is what these releases
-    are - the firmware gains a capability at a time. Patch numbers stay
-    available for typing in by hand.
-    """
-    if not previous or not is_valid_version(previous):
-        return "v0.1.0"
-    major, minor, _patch = (int(part) for part in previous[1:].split("-", 1)[0].split("."))
-    return f"v{major}.{minor + 1}.0"
+def identity(image: bytes) -> dict[str, str]:
+    """What a firmware image says about itself: device, board, revision, version."""
+    found = IDENTITY_RE.search(image)
+    if found is None:
+        fail("the firmware does not say what it is - ANYDECK_FIRMWARE is missing in src/main.cpp")
+        raise AssertionError("unreachable")
+    names = ("device", "board", "revision", "version")
+    return {name: part.decode("ascii", "replace") for name, part in zip(names, found.groups())}
 
 
-def list_versions(directory: Path) -> list[str]:
-    if not directory.is_dir():
-        return []
-    names = [entry.name for entry in directory.iterdir() if entry.is_dir()]
-    return sorted(names, key=version_sort_key)
+def release_file_name(said: dict[str, str]) -> str:
+    """What the image is called in a release. anydeck reads the parts off it
+    (README.md, "Publishing"); the version is the release's tag."""
+    return f"{said['device']}_{said['board']}_rev{said['revision']}.bin"
 
 
 def new_build_id() -> str:
@@ -156,6 +160,8 @@ def describe_build(build_id: str) -> str:
     parts = [build_id]
     if manifest.get("environment"):
         parts.append(manifest["environment"])
+    if manifest.get("version"):
+        parts.append(manifest["version"])
     if manifest.get("commit"):
         parts.append(manifest["commit"])
     return "  ".join(parts)
@@ -533,41 +539,24 @@ def anydeck_library_spec(environment: str) -> str | None:
 
 
 # --- access to the private library -----------------------------------------
-# The library is a private GitHub repository fetched over SSH (platformio.ini).
-# Without a key that reaches it, or with one that wants a passphrase or a new
-# host key confirmed, git would ask on the terminal and the build would hang
-# there - so it is tried first, with prompts off.
-
-
-def _git_ssh_url(spec: str) -> str | None:
-    """The SSH URL a lib_deps entry clones from, without #ref."""
-    url = spec.split("#", 1)[0].strip()
-    if url.startswith("git+"):
-        url = url[len("git+"):]
-    return url if url.startswith(("ssh://", "git@")) else None
+# The library is a public GitHub repository (platformio.ini). PlatformIO's own
+# error for "offline" does not say so, hence the look beforehand.
 
 
 def git_can_reach(spec: str) -> bool:
-    """Whether git reaches `spec` without asking anything; True if not SSH."""
-    url = _git_ssh_url(spec)
-    if url is None:
-        return True
+    """Whether git reaches the library, without asking anything."""
+    url = spec.split("#", 1)[0].strip().removeprefix("git+")
     if not shutil.which("git"):
         fail("git is not installed, and PlatformIO needs it to fetch the anydeck library. "
              "Install it (macOS: xcode-select --install) and run this again.")
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
-    env.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=10")
     try:
         reached = subprocess.run(["git", "ls-remote", url, "HEAD"],
                                  env=env, capture_output=True, timeout=60).returncode == 0
     except (subprocess.SubprocessError, OSError):
         reached = False
     if not reached:
-        print(f"warning: cannot reach {url} over SSH.\n"
-              f"It is a private repository: an SSH key at GitHub with access to crljnlabs is needed,\n"
-              f"and it must work without a prompt. Check with:\n"
-              f"    ssh -T git@github.com     # must answer \"Hi <name>!\"\n"
-              f"Add a key at https://github.com/settings/keys - or you are offline.", file=sys.stderr)
+        print(f"warning: cannot reach {url} - are you offline?", file=sys.stderr)
     return reached
 
 
@@ -610,15 +599,23 @@ def update_anydeck_library(environment: str) -> None:
 
 
 def anydeck_library_version(environment: str) -> str:
-    """Which anydeck library a build used: its version and commit, or the
-    folder it is linked from."""
+    """Which anydeck library a build used: its version and commit."""
     libdeps = PROJECT_DIR / ".pio" / "libdeps" / environment
     for link in libdeps.glob("*.pio-link"):
         if ANYDECK_LIBRARY in link.name:
+            # The folder's own version and commit: where it lies on this
+            # computer says nothing to anybody else.
             try:
-                return "linked: " + json.loads(link.read_text()).get("spec", {}).get("uri", "")
+                uri = json.loads(link.read_text()).get("spec", {}).get("uri", "")
             except ValueError:
                 return "linked"
+            folder = (PROJECT_DIR / uri.split("://", 1)[-1]).resolve()
+            try:
+                version = str(json.loads((folder / "library.json").read_text()).get("version", ""))
+            except (OSError, ValueError):
+                return "linked"
+            commit = git_commit(folder)
+            return f"{version}+sha.{commit}" if commit else version
     for manifest in libdeps.glob("*/library.json"):
         try:
             package = json.loads(manifest.read_text())
@@ -1032,27 +1029,27 @@ def merge_artifacts(directory: Path) -> Path:
     return merged
 
 
-def git_commit() -> str:
-    """Short commit the build came from, or "" outside a git checkout."""
+def git_commit(folder: Path = PROJECT_DIR) -> str:
+    """Short commit a folder stands at, or "" outside a git checkout; "-dirty"
+    after it when something in there is not committed."""
     try:
         result = subprocess.run(
-            ["git", "-C", str(PROJECT_DIR), "rev-parse", "--short", "HEAD"],
+            ["git", "-C", str(folder), "rev-parse", "--short", "HEAD"],
             check=True, capture_output=True, text=True,
         )
     except (subprocess.CalledProcessError, OSError):
         return ""
     dirty = subprocess.run(
-        ["git", "-C", str(PROJECT_DIR), "status", "--porcelain"],
+        ["git", "-C", str(folder), "status", "--porcelain"],
         check=False, capture_output=True, text=True,
     ).stdout.strip()
     return result.stdout.strip() + ("-dirty" if dirty else "")
 
 
-def write_manifest(directory: Path, build_id: str, environment: str,
-                   version: str | None = None) -> Path:
+def write_manifest(directory: Path, build_id: str, environment: str) -> Path:
     manifest = {
         "build_id": build_id,
-        "version": version,
+        **identity((directory / "firmware.bin").read_bytes()),
         "environment": environment,
         "commit": git_commit(),
         "anydeck_library": anydeck_library_version(environment),
@@ -1074,11 +1071,3 @@ def read_manifest(directory: Path) -> dict:
         return json.loads(path.read_text())
     except ValueError:
         return {}
-
-
-def replace_directory(source: Path, target: Path, skip: tuple[str, ...] = ()) -> None:
-    """Copy source over target, replacing whatever was there before."""
-    if target.exists():
-        shutil.rmtree(target)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(source, target, ignore=shutil.ignore_patterns(*skip) if skip else None)

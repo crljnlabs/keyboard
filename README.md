@@ -34,11 +34,9 @@ Needs Python 3 and PlatformIO (`pio`). Without PlatformIO, or with one on a
 Python the ESP32 platform refuses, the scripts offer to set it up in
 `~/.platformio/penv` with a fitting Python. Everything else - the toolchain, the
 anydeck library, LovyanGFX, esptool - PlatformIO fetches itself on the first
-build. Before every build the scripts fetch the anydeck library's newest
-commit, and the build's `manifest.json` says which one went in.
-
-The anydeck library is a private repository, fetched over SSH: an SSH key at
-GitHub that reaches crljnlabs is all a build needs.
+build. The anydeck library is pinned to one commit in `platformio.ini`, so a
+version of the firmware always builds from the same source; the build's
+`manifest.json` says which one went in.
 
 On Linux the serial port (for flashing) and the hidraw node (for anydeck)
 belong to root. A udev rule hands both to whoever sits at the screen, at once
@@ -56,7 +54,7 @@ Working on the library at the same time: clone it next to this repository and
 link it instead, so every change there is in the next build here.
 
 ```bash
-git clone git@github.com:crljnlabs/anydeck-library.git ../anydeck-library
+git clone https://github.com/crljnlabs/anydeck-library.git ../anydeck-library
 ```
 
 ```ini
@@ -71,26 +69,59 @@ The everyday command: compiles, flashes the board and opens the serial monitor.
 It remembers the port that worked and only asks again when that one is gone.
 `-p <port>` picks a port once, `--no-monitor` leaves the monitor closed.
 
+`--build latest` flashes the newest build without compiling.
+
 ```bash
 python3 scripts/build.py
 ```
 
 Compiles only, into `build/<timestamp>/`, which is not tracked.
 
+## Installing without building
+
+[anydeck](https://github.com/crljnlabs/anydeck) installs the published versions
+with a click. Without it:
+
 ```bash
+python3 scripts/install.py
+```
+
+Flashes the newest version from this repository's releases; `--list` shows them
+all, a version after it picks one.
+
+## Publishing
+
+The version is in the file `VERSION`, what is new in `CHANGELOG.md`. Everything
+runs on your own computer, without GitHub Actions:
+
+```bash
+python3 scripts/build.py --release
+python3 scripts/flash.py --build latest
 python3 scripts/deploy.py
 ```
 
-Publishes a build that already exists as a version, `release/<version>/`, which
-is tracked. It never compiles, so the bytes that were tested are the bytes that
-get published. It suggests the newest build and the next minor version.
+The first builds the version from a commit. The second puts it on a keypad to
+try it. The third publishes exactly those bytes as a GitHub release, with the
+`gh` program; `--check` stops before that, `--draft` keeps it to yourself.
 
-```bash
-python3 release/install.py
+A release has one file for each board:
+
+```
+<device>_<board>_rev<revision>.bin
+
+crljn-keypad_s3-supermini_rev1.0.0.bin
 ```
 
-Flashes a published version, the newest unless one is named; `--list` shows
-them. Nothing is published yet.
+`revision` is the circuit board's. It goes up when a pin moves, and the old file
+stays in the release for the old boards. The names come from
+`ANYDECK_FIRMWARE(...)` in `src/main.cpp`, which is also in the file and in what
+the keypad tells anydeck.
+
+## Licenses
+
+The firmware is under the MIT license. What else a finished `.bin` contains, and
+under which licenses, is in [licenses/](licenses/README.md); each release brings
+the texts along.
 
 ## Technology
 
@@ -114,5 +145,6 @@ them. Nothing is published yet.
 | `platformio.ini` | the board and the USB setup |
 | `docs/` | the USB protocol |
 | `kicad/` | schematic, board, 3D model, gerbers and an interactive BOM |
-| `scripts/` | building, flashing and publishing |
-| `release/` | published versions, and the script that installs them |
+| `scripts/` | building, flashing, publishing and installing |
+| `VERSION`, `CHANGELOG.md` | the version, and what each one changes |
+| `licenses/` | the licenses of what a finished firmware contains |

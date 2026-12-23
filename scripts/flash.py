@@ -6,10 +6,12 @@ flashes the build it just produced onto the port that worked last time. The port
 is remembered in .flash-port and only asked for again when the remembered one is
 no longer connected - so with the board plugged in, this just runs.
 
-Publishing a version is deploy.py's job; this script never touches release/.
+`--build` flashes a build that is there already, without compiling: that is how
+a release is tried before deploy.py publishes it.
 
 Usage:
     python3 scripts/flash.py
+    python3 scripts/flash.py --build latest            # or its id
     python3 scripts/flash.py -p /dev/cu.usbmodem1101   # override the port once
     python3 scripts/flash.py --no-monitor
 """
@@ -37,17 +39,34 @@ def select_flash_port(override: str | None) -> str:
     return common.select_port("Select the device to flash")
 
 
+def existing_build(build_id: str) -> dict:
+    """A build in build/ in the form build.py answers with."""
+    if build_id == "latest":
+        build_id = common.latest_build() or common.fail("No builds found. Run scripts/build.py first.")
+    directory = common.BUILD_DIR / build_id
+    image = directory / common.MERGED_IMAGE
+    if not image.exists():
+        common.fail(f"There is no build {build_id}")
+    environment = common.read_manifest(directory).get("environment") or common.default_environment()
+    return {"build_id": build_id, "environment": environment, "directory": directory, "image": image}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build and flash the keypad firmware.")
     parser.add_argument("-e", "--environment", help="PlatformIO environment to build")
     parser.add_argument("-p", "--port", help="serial port to flash, skips the remembered one")
     parser.add_argument("-b", "--baud", type=int, default=common.DEFAULT_UPLOAD_BAUD,
                         help=f"upload baud rate (default: {common.DEFAULT_UPLOAD_BAUD})")
+    parser.add_argument("--build", metavar="ID",
+                        help="flash this build from build/ instead of compiling ('latest': the newest)")
     parser.add_argument("--no-monitor", dest="monitor", action="store_false",
                         help="do not open the serial monitor after flashing")
     args = parser.parse_args()
 
-    result = build_script.build(environment=args.environment)
+    if args.build:
+        result = existing_build(args.build)
+    else:
+        result = build_script.build(environment=args.environment)
 
     port = select_flash_port(args.port)
     common.info(f"Flashing {result['build_id']} to {port}")

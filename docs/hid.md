@@ -168,8 +168,8 @@ zero with no button change.
 
 ## Report 0x10 — capability block, feature, read by the PC
 
-Declared as 63 bytes. The firmware answers whenever it is asked, with the 21
-bytes it has to say rather than 63 - two entries and the end of the list. The
+Declared as 63 bytes. The firmware answers whenever it is asked, with the 60
+bytes it has to say rather than 63 - three entries and the end of the list. The
 format allows that: a reader goes by the entries, not by the report's length.
 
 On the wire, after the report id:
@@ -177,6 +177,8 @@ On the wire, after the report id:
 ```
 01 02 01 01                                     device info, 2 bytes
 02 0D 18 01 F0 00 01 00 03 2B 46 01 17 01 1F    display, 13 bytes
+06 25 "crljn-keypad" 00 "s3-supermini" 00
+      "1.0.0" 00 "1.0.0"                        firmware, 37 bytes
 00 00                                           end of list
 ```
 
@@ -193,6 +195,10 @@ On the wire, after the report id:
 | | 8..9 | physical width, tenths of a millimetre | `326` |
 | | 10..11 | physical height, tenths of a millimetre | `279` |
 | | 12 | capability flags | `0b0010_0001` |
+| `0x06` firmware | | the device it is for | `crljn-keypad` |
+| | | the ESP32 board | `s3-supermini` |
+| | | revision of the circuit board | `1.0.0` |
+| | | version of the firmware | `1.0.0`, from the file `VERSION` |
 
 All 13 bytes of the display entry are sent, so no default applies anywhere.
 
@@ -209,6 +215,13 @@ arc of that radius ran along the edge of the glass (`Display::kCornerRadius`).
 The flags say: the backlight can be dimmed (bit 0) and the display puts pieces
 together (bit 5, report `0x20` below). Bits 1 to 4 stood for pixel rectangles,
 which the display no longer takes; they are 0.
+
+The firmware entry is the one place the keypad says which version it runs.
+anydeck finds the newer one by it. The same text is in the `.bin`; both come
+from `ANYDECK_FIRMWARE(...)` in `src/main.cpp`. A build without `--release` says
+`1.0.0-dev`. That is 41 bytes, which no longer fits beside the display, and the
+entry goes on a second page: the first then ends with `04 01 01` instead of
+`00 00`, and anydeck asks for the next one.
 
 ## Report 0x11 — fast buttons, feature, read and written by the PC
 
