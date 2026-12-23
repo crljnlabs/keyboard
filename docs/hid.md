@@ -168,7 +168,7 @@ zero with no button change.
 
 ## Report 0x10 — capability block, feature, read by the PC
 
-Declared as 63 bytes. The firmware answers whenever it is asked, with the 60
+Declared as 63 bytes. The firmware answers whenever it is asked, with the 62
 bytes it has to say rather than 63 - three entries and the end of the list. The
 format allows that: a reader goes by the entries, not by the report's length.
 
@@ -176,7 +176,8 @@ On the wire, after the report id:
 
 ```
 01 02 01 01                                     device info, 2 bytes
-02 0D 18 01 F0 00 01 00 03 2B 46 01 17 01 1F    display, 13 bytes
+02 0F 18 01 F0 00 01 00 03 2B 46 01 17 01 E1    display, 15 bytes
+      00 04
 06 25 "crljn-keypad" 00 "s3-supermini" 00
       "1.0.0" 00 "1.0.0"                        firmware, 37 bytes
 00 00                                           end of list
@@ -194,13 +195,15 @@ On the wire, after the report id:
 | | 7 | corner radius in pixels | `43` |
 | | 8..9 | physical width, tenths of a millimetre | `326` |
 | | 10..11 | physical height, tenths of a millimetre | `279` |
-| | 12 | capability flags | `0b0010_0001` |
+| | 12 | capability flags | `0b1110_0001` |
+| | 13..14 | memory for kept pictures, in KB | `1024` |
 | `0x06` firmware | | the device it is for | `crljn-keypad` |
 | | | the ESP32 board | `s3-supermini` |
 | | | revision of the circuit board | `1.0.0` |
 | | | version of the firmware | `1.0.0`, from the file `VERSION` |
 
-All 13 bytes of the display entry are sent, so no default applies anywhere.
+The rest of the display entry, its shape and refresh flags, is left out: the
+defaults are right for this panel.
 
 Width and height are the panel as the firmware draws on it, after rotation `3`.
 The panel itself is 240 x 280 (`width` and `height` of the display in
@@ -213,8 +216,9 @@ all four corners came out at 42 to 44 px - and confirmed on the device, where an
 arc of that radius ran along the edge of the glass (`Display::kCornerRadius`).
 
 The flags say: the backlight can be dimmed (bit 0) and the display puts pieces
-together (bit 5, report `0x20` below). Bits 1 to 4 stood for pixel rectangles,
-which the display no longer takes; they are 0.
+together (bit 5, report `0x20` below), reads colours packed as QOI565 (bit 6)
+and keeps pictures by key (bit 7), 1024 KB of them. Bits 1 to 4 stood for pixel
+rectangles, which the display no longer takes; they are 0.
 
 The firmware entry is the one place the keypad says which version it runs.
 anydeck finds the newer one by it. The same text is in the `.bin`; both come
