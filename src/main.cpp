@@ -7,6 +7,14 @@
 #include <Anydeck.h>
 
 #include "pins.h"
+// The version, written by scripts/build.py from the file VERSION. Missing in a
+// plain `pio run`: the firmware then says it is a build of somebody's own.
+#if __has_include("version.h")
+#include "version.h"
+#endif
+#ifndef KEYPAD_VERSION
+#define KEYPAD_VERSION "dev"
+#endif
 
 namespace {
 
@@ -63,7 +71,15 @@ anydeck::Display screen({
 // not its chip: crljn.labs, as the LICENSE has it. The ids stay Espressif's,
 // the serial number the chip's MAC address. While the Mac sleeps, a key or a
 // turn wakes it, if the Mac allows that.
-Anydeck keypad({.manufacturer = "crljn.labs", .product = "crljn-board", .canWakeComputer = true},  //
+//
+// What the firmware is - the device, the ESP32 board, the revision of the
+// circuit board (kicad/, Rev 1.0) and the version - is how anydeck knows which
+// file of a release fits and whether there is a newer one. A circuit board with
+// other pins gets another revision here.
+Anydeck keypad({.manufacturer = "crljn.labs",
+                .product = "crljn-board",
+                .canWakeComputer = true,
+                .firmware = ANYDECK_FIRMWARE("crljn-keypad", "s3-supermini", "1.0.0", KEYPAD_VERSION)},
                sw1, sw2, sw3, sw4, sw5, sw6, knob, screen);
 
 void setup() { keypad.begin(); }
