@@ -127,7 +127,7 @@ the texts along.
 
 - C++ with PlatformIO and the Arduino framework, for the ESP32-S3 Super Mini
   (module ESP32-S3FH4R2: 4 MB flash, 2 MB PSRAM). The platform is pioarduino's,
-  pinned to Arduino core 3.3.12 (ESP-IDF 5.5.5), so a build is reproducible.
+  pinned to Arduino core 3.3.13 (ESP-IDF 5.5.6), so a build is reproducible.
   PlatformIO's own platform ends at core 2.0.17, whose USB driver dropped the
   keypad off the bus while reports and display packets crossed;
   `platformio.ini` says more.

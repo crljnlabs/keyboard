@@ -2,8 +2,8 @@
 """Compile the firmware and store the result under build/<build id>/.
 
 Asks nothing. The anydeck library is the commit platformio.ini names; without
-one there it fetches the newest first. A build lives in build/, which is git-ignored, under a
-timestamp id.
+one there it fetches the newest first. A build lives in build/, which is
+git-ignored, under a timestamp id.
 
 The firmware says its version itself, so it has to be known before compiling.
 It comes from the file VERSION. A normal build calls itself 1.2.0-dev, one for

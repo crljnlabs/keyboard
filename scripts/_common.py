@@ -657,6 +657,17 @@ def boot_app0_path() -> Path:
     raise AssertionError("unreachable")
 
 
+def arduino_core_version() -> str:
+    """The Arduino core PlatformIO builds with, e.g. 3.3.13. A release names
+    it, so that anyone can build the same firmware again (the core's LGPL)."""
+    package = pio_core_dir() / "packages" / "framework-arduinoespressif32" / "package.json"
+    try:
+        return json.loads(package.read_text())["version"]
+    except (OSError, ValueError, KeyError):
+        fail(f"No version of the Arduino core in {package}")
+        raise AssertionError("unreachable") from None
+
+
 # --- esptool ----------------------------------------------------------------
 
 
@@ -1053,6 +1064,7 @@ def write_manifest(directory: Path, build_id: str, environment: str) -> Path:
         "environment": environment,
         "commit": git_commit(),
         "anydeck_library": anydeck_library_version(environment),
+        "arduino_core": arduino_core_version(),
         "chip": CHIP,
         "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "merged_image": {"file": MERGED_IMAGE, "offset": "0x0"},

@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import re
 import shutil
+import struct
 import subprocess
 from pathlib import Path
 
@@ -61,6 +62,29 @@ def changes(version: str) -> str:
     return found.group(1).strip()
 
 
+def symbols(elf: bytes) -> set[bytes]:
+    """The names of the functions and data linked into the firmware, from the
+    ELF's symbol table.
+
+    Not a search through the whole file: its debug information, and the
+    table's own file entries, also name sources the linker threw out again."""
+    table, = struct.unpack_from("<I", elf, 0x20)
+    count, = struct.unpack_from("<H", elf, 0x30)
+    sections = [struct.unpack_from("<10I", elf, table + 40 * n) for n in range(count)]
+    found = set()
+    for _name, kind, _flags, _address, offset, length, link, *_rest in sections:
+        if kind != 2:  # SHT_SYMTAB
+            continue
+        names = sections[link][4]
+        for at in range(offset, offset + length, 16):
+            name, _value, _size, info = struct.unpack_from("<IIIB", elf, at)
+            if name and info & 0xF != 4:  # STT_FILE
+                found.add(elf[names + name:elf.index(b"\0", names + name)])
+    if not found:
+        common.fail("The firmware.elf has no symbols - what is in the firmware cannot be checked.")
+    return found
+
+
 def check(directory: Path, manifest: dict) -> None:
     """Stops at whatever would make this a release nobody can build again."""
     version = manifest.get("version", "")
@@ -79,7 +103,7 @@ def check(directory: Path, manifest: dict) -> None:
     elf = directory / "firmware.elf"
     if not elf.exists():
         common.fail(f"{elf} is missing - it is needed to check what is in the firmware.")
-    if NOT_IN_HERE in elf.read_bytes():
+    if any(NOT_IN_HERE in name for name in symbols(elf.read_bytes())):
         common.fail("GxEPD2 is in the firmware. It is under the GPL 3 - see licenses/README.md.")
 
 
@@ -93,7 +117,8 @@ def licenses() -> str:
 
 def notes(manifest: dict, text: str) -> str:
     return (f"{text}\n\n---\n\n"
-            f"Built from `{manifest['commit']}` with anydeck-library `{manifest['anydeck_library']}`. "
+            f"Built from `{manifest['commit']}` with anydeck-library `{manifest['anydeck_library']}` "
+            f"and the Arduino core `{manifest['arduino_core']}`. "
             "The licenses of everything in it are in `LICENSES.txt`.\n")
 
 
