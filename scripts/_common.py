@@ -688,10 +688,12 @@ def esptool_command() -> list[str]:
     return [sys.executable, "-m", "esptool"]
 
 
-def _esptool_write(port: str, image: Path, offset: int, baud: int, before: str = "") -> None:
+def _esptool_write(port: str, image: Path, offset: int, baud: int, before: str = "", after: str = "") -> None:
     command = esptool_command() + ["--chip", CHIP, "--port", port, "--baud", str(baud)]
     if before:
         command += ["--before", before]
+    if after:
+        command += ["--after", after]
     command += ["write_flash", hex(offset), str(image)]
     run(command)
 
@@ -705,12 +707,15 @@ def _esptool_write_in_download_mode(port: str, image: Path, offset: int, baud: i
     ends with "Write timeout" while still connecting (seen on Linux). A reset
     of the USB-Serial-JTAG peripheral brings it back, and the ROM stays in
     download mode through it.
+
+    Started again by the chip's watchdog: esptool's usual reset, over the USB
+    lines, leaves the ESP32-S3 in download mode, every time.
     """
     try:
-        _esptool_write(port, image, offset, baud, before="no_reset")
+        _esptool_write(port, image, offset, baud, before="no_reset", after="watchdog-reset")
     except subprocess.CalledProcessError:
         info("The board did not answer - resetting its USB and trying once more")
-        _esptool_write(port, image, offset, baud, before="usb_reset")
+        _esptool_write(port, image, offset, baud, before="usb_reset", after="watchdog-reset")
 
 
 # Opening the app's CDC port at 1200 baud is the standard way to put a
