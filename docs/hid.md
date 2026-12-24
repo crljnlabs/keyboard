@@ -168,18 +168,29 @@ zero with no button change.
 
 ## Report 0x10 — capability block, feature, read by the PC
 
-Declared as 63 bytes. The firmware answers whenever it is asked, with the 62
-bytes it has to say rather than 63 - three entries and the end of the list. The
+Declared as 63 bytes, answered in two pages, one per question: what the device
+is, then where its parts sit. A page is as long as it has something to say. The
 format allows that: a reader goes by the entries, not by the report's length.
 
-On the wire, after the report id:
+On the wire, after the report id, first:
 
 ```
 01 02 01 01                                     device info, 2 bytes
 02 0F 18 01 F0 00 01 00 03 2B 46 01 17 01 E1    display, 15 bytes
       00 04
 06 25 "crljn-keypad" 00 "s3-supermini" 00
-      "1.0.0" 00 "1.0.0"                        firmware, 37 bytes
+      "1.0.0" 00 "1.1.0"                        firmware, 37 bytes
+04 01 01                                        more on page 1
+```
+
+and then page 1:
+
+```
+07 1B 01 09 04  01 00 09 00  02 06 09 00        places of the six keys, 27 bytes
+                03 0C 09 00  04 00 0F 00
+                05 06 0F 00  06 0C 0F 00
+07 07 01 01 04  37 00 01 00                     place of the encoder, 7 bytes
+07 07 00 02 04  00 08 00 00                     place of the display, 7 bytes
 00 00                                           end of list
 ```
 
@@ -200,7 +211,11 @@ On the wire, after the report id:
 | `0x06` firmware | | the device it is for | `crljn-keypad` |
 | | | the ESP32 board | `s3-supermini` |
 | | | revision of the circuit board | `1.0.0` |
-| | | version of the firmware | `1.0.0`, from the file `VERSION` |
+| | | version of the firmware | `1.1.0`, from the file `VERSION` |
+| `0x07` places | 0 | report id of the parts | `1`; `0` for the display |
+| | 1 | their usage page | `9` keys, `1` encoder (its dial); `2` for the display, its entry's type |
+| | 2 | bytes per part | `4` |
+| | 3.. | per part: usage, column, row, turn | keys 1 to 6, dial `0x37`, display `0`; none is turned |
 
 The rest of the display entry, its shape and refresh flags, is left out: the
 defaults are right for this panel.
@@ -223,9 +238,12 @@ rectangles, which the display no longer takes; they are 0.
 The firmware entry is the one place the keypad says which version it runs.
 anydeck finds the newer one by it. The same text is in the `.bin`; both come
 from `ANYDECK_FIRMWARE(...)` in `src/main.cpp`. A build without `--release` says
-`1.0.0-dev`. That is 41 bytes, which no longer fits beside the display, and the
-entry goes on a second page: the first then ends with `04 01 01` instead of
-`00 00`, and anydeck asks for the next one.
+`1.1.0-dev`. That is 41 bytes, which no longer fits beside the display: the entry
+goes on page 1 and the places on page 2.
+
+The places are where the parts sit on the keypad, in quarters of a key
+(4.75 mm), counted from the upper left: `at(column, row)` in `src/main.cpp`.
+anydeck shows the keypad that way until somebody arranges it themselves.
 
 ## Report 0x11 — fast buttons, feature, read and written by the PC
 
