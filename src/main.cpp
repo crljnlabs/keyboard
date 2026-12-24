@@ -76,11 +76,19 @@ anydeck::Display screen({
 // circuit board (kicad/, Rev 1.0) and the version - is how anydeck knows which
 // file of a release fits and whether there is a newer one. A circuit board with
 // other pins gets another revision here.
+//
+// at(column, row) is where a part sits, its upper left corner in quarters of a
+// key (4.75 mm), so anydeck shows the keypad the way it is built: the knob
+// above SW1, the display right of it, two rows of keys below. The keys sit
+// 29.2 mm apart across and 27.2 mm down (kicad/), about six quarters; the
+// display covers 8 x 7 by its glass and the frame anydeck draws around it.
 Anydeck keypad({.manufacturer = "crljn.labs",
                 .product = "crljn-board",
                 .canWakeComputer = true,
                 .firmware = ANYDECK_FIRMWARE("crljn-keypad", "s3-supermini", "1.0.0", KEYPAD_VERSION)},
-               sw1, sw2, sw3, sw4, sw5, sw6, knob, screen);
+               sw1.at(0, 9), sw2.at(6, 9), sw3.at(12, 9),     //
+               sw4.at(0, 15), sw5.at(6, 15), sw6.at(12, 15),  //
+               knob.at(0, 1), screen.at(8, 0));
 
 void setup() { keypad.begin(); }
 
